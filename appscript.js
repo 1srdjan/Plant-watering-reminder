@@ -2,10 +2,10 @@ const CONFIG = {
   RECIPIENT_EMAIL: Session.getActiveUser().getEmail(), // or youremail@example.com
   SHEET_LOGS: "Logs",
   SHEET_WATERINGS: "Waterings",
-  EMAIL_COOLDOWN_MINUTES: 180, // da ne šalje mejl na svakih 10-20 min dok čeka zalivanje
-  DEFAULT_SLEEP_SECONDS: 3600, // 1h
+  EMAIL_COOLDOWN_MINUTES: 180,
+  DEFAULT_SLEEP_SECONDS: 3600, // 1 h
   MIN_SLEEP_SECONDS: 300,      // 5 min
-  MAX_SLEEP_SECONDS: 86400 * 7 // 7 dana
+  MAX_SLEEP_SECONDS: 86400 * 7 // 7 d
 };
 
 function doGet(e) {
@@ -14,7 +14,7 @@ function doGet(e) {
 
   try {
     const params = (e && e.parameter) ? e.parameter : {};
-    const action = String(params.action || "status").toLowerCase();
+    const action = String(params.action || "log").toLowerCase();
     const moisture = Number(params.moisture);
     const validMoisture = Number.isFinite(moisture) ? moisture : -1;
 
@@ -25,25 +25,22 @@ function doGet(e) {
     const wateringsSheet = getOrCreateSheet(ss, CONFIG.SHEET_WATERINGS, [
       "Timestamp", "MoistureAtEvent"
     ]);
-
+    
     const now = new Date();
     let note = "OK";
     let emailSent = false;
 
-    if (action === "watered") {
-      // ESP32 je detektovao suvo zemljište i traži podsetnik / početak ciklusa zalivanja
+    if (action === "dry") { // needs watering
       if (shouldSendReminderEmail(logsSheet, now)) {
         sendWateringEmail(validMoisture, now);
         emailSent = true;
-        note = "Reminder email sent";
+        note = "Reminder sent";
       } else {
         note = "Reminder skipped (cooldown)";
       }
-
-      // Beleži događaj zalivanja/intervencije za istoriju (poslednjih 5 unosa)
       wateringsSheet.appendRow([now, validMoisture]);
-    } else if (action === "status") {
-      note = "Status sync";
+    } else if (action === "log") {
+      note = "Log sync";
     } else {
       note = "Unknown action: " + action;
     }
@@ -89,7 +86,6 @@ function shouldSendReminderEmail(logsSheet, now) {
   const lastRow = logsSheet.getLastRow();
   if (lastRow < 2) return true;
 
-  // Gledamo poslednjih 30 redova da nađemo poslednji poslati mejl
   const startRow = Math.max(2, lastRow - 29);
   const rows = logsSheet.getRange(startRow, 1, lastRow - startRow + 1, 5).getValues();
 
@@ -110,24 +106,22 @@ function sendWateringEmail(moisture, timestamp) {
   const recipient = CONFIG.RECIPIENT_EMAIL;
   if (!recipient) return;
 
-  const subject = "Podsetnik: Zalij biljku (ESP32)";
+  const subject = "Reminder: plant watering (ESP32)";
   const body =
-    "Zdravo,\n\n" +
-    "Senzor vlage zemljišta je prijavio nizak nivo vlage: " + moisture + ".\n" +
-    "Vreme očitavanja: " + timestamp.toLocaleString("sr-RS") + "\n\n" +
-    "Potrebno je da zaliješ biljku.";
+    "Hi, this is your plant\n" +
+    "I need water :(\n\n" +
+    "Moisture level: " + moisture + ".\n" +
+    "Time of reading: " + timestamp.toLocaleString("sr-RS") + "\n\n";
 
   MailApp.sendEmail(recipient, subject, body);
 }
 
 function computeNextSleepSeconds(wateringsSheet, now) {
   const lastRow = wateringsSheet.getLastRow();
-  if (lastRow < 3) {
-    // Nemamo dovoljno intervala (potrebna su bar 2 unosa za 1 razmak)
+  if (lastRow < 3) {    // not enough data
     return CONFIG.DEFAULT_SLEEP_SECONDS;
   }
 
-  // Uzimamo poslednjih 5 unosa
   const count = Math.min(5, lastRow - 1);
   const startRow = lastRow - count + 1;
   const values = wateringsSheet.getRange(startRow, 1, count, 1).getValues();
@@ -137,11 +131,10 @@ function computeNextSleepSeconds(wateringsSheet, now) {
     .filter(t => !isNaN(t))
     .sort((a, b) => a - b);
 
-  if (timestamps.length < 2) {
+  if (timestamps.length < 2) { //not enough valid data
     return CONFIG.DEFAULT_SLEEP_SECONDS;
   }
 
-  // Prosečan interval između poslednjih zalivanja (u sekundama)
   let sumIntervalsSec = 0;
   let intervalCount = 0;
   for (let i = 1; i < timestamps.length; i++) {
@@ -158,14 +151,13 @@ function computeNextSleepSeconds(wateringsSheet, now) {
 
   const avgIntervalSec = sumIntervalsSec / intervalCount;
 
-  // Blaga sigurnosna margina (85% prosečnog intervala) da se biljka ne bi previše isušila
-  const recommended = Math.round(avgIntervalSec * 0.85);
+  const recommended = Math.round(avgIntervalSec * 0.9); //slight decrease, just in case
 
   return clamp(recommended, CONFIG.MIN_SLEEP_SECONDS, CONFIG.MAX_SLEEP_SECONDS);
 }
 
 function clamp(val, min, max) {
-  return Math.max(min, Math.min(max, val));
+  return Math.max(Math.min(max, val), min); //ensures that the value is in the range (min,max)
 }
 
 function jsonResponse(obj) {
@@ -173,4 +165,3 @@ function jsonResponse(obj) {
     .createTextOutput(JSON.stringify(obj))
     .setMimeType(ContentService.MimeType.JSON);
 }
-// za sad
